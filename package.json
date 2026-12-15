@@ -1,0 +1,19 @@
+{
+  "name": "pro-clubs-bot",
+  "version": "2.4.1",
+  "description": "Pro Clubs team management Discord bot",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node index.js",
+    "deploy": "node deploy-commands.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10"
+  }
+}

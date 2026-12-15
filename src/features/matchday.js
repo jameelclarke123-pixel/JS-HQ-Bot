@@ -1,0 +1,142 @@
+// Availability posts: "Available / Unavailable / Unsure" buttons per match night.
+const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const db = require('../db');
+const { THEMES } = require('../config');
+const { bannerParts, bannerEmbed } = require('../banner');
+const {
+  getSetting, clubName, footer, positionSelect, pingParts, EPH,
+} = require('../utils');
+
+async function buildMatchday(guild, id, { fresh = false } = {}) {
+  const md = db.prepare('SELECT * FROM matchdays WHERE id=?').get(id);
+  const rows = db.prepare('SELECT user_id,status FROM availability WHERE matchday_id=?').all(id);
+  const count = (s) => rows.filter((r) => r.status === s).length;
+
+  // positions each player plays, e.g. RM/CAM/ST
+  const players = new Map(
+    db.prepare('SELECT user_id,main_pos,backup_pos FROM players WHERE guild_id=?').all(guild.id).map((r) => [r.user_id, r]),
+  );
+  const posOf = (uid) => {
+    const p = players.get(uid);
+    if (!p || !p.main_pos) return '';
+    return [p.main_pos, ...(p.backup_pos ? p.backup_pos.split(',') : [])].filter((v, i, a) => a.indexOf(v) === i).join('/');
+  };
+  const list = (s) => {
+    const lines = rows.filter((r) => r.status === s).map((r) => {
+      const pos = posOf(r.user_id);
+      return pos ? `<@${r.user_id}> · \`${pos}\`` : `<@${r.user_id}>`;
+    });
+    if (!lines.length) return '—';
+    let out = '';
+    let shown = 0;
+    for (const l of lines) {
+      if (out.length + l.length + 1 > 960) { out += `…and ${lines.length - shown} more`; break; }
+      out += `${l}\n`;
+      shown++;
+    }
+    return out.trim();
+  };
+
+  // "awaiting response" = Trialists / First Team players who haven't answered yet
+  let awaiting = null;
+  const roleIds = ['trialist_role', 'firstteam_role'].map((k) => getSetting(guild.id, k)).filter(Boolean);
+  if (roleIds.length) {
+    try {
+      const members = await guild.members.fetch();
+      const responded = new Set(rows.map((r) => r.user_id));
+      awaiting = members.filter(
+        (m) => !m.user.bot && !responded.has(m.id) && roleIds.some((r) => m.roles.cache.has(r)),
+      ).size;
+    } catch { /* ignore */ }
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(THEMES.availability.embed)
+    .setTitle('📅 Availability')
+    .setDescription(
+      `Be on for **${md.kickoff}**\nManager: <@${md.created_by}>\n\nTell the team if you can play using the buttons below. You can change your answer any time.`,
+    )
+    .addFields(
+      { name: `✅ Available (${count('available')})`, value: list('available') },
+      { name: `❌ Unavailable (${count('unavailable')})`, value: list('unavailable') },
+      { name: `❓ Unsure (${count('unsure')})`, value: list('unsure') },
+    )
+    .setFooter(footer(guild.id, 'availability'));
+  if (awaiting !== null) embed.addFields({ name: '⚪ Awaiting response', value: String(awaiting) });
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`avail:set:${id}:available`).setLabel('Available').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`avail:set:${id}:unavailable`).setLabel('Unavailable').setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId(`avail:set:${id}:unsure`).setLabel('Unsure').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`avail:pos:${id}`).setLabel('My positions').setEmoji('🎽').setStyle(ButtonStyle.Primary),
+  );
+  if (fresh) {
+    const { file, embed: banner } = bannerParts('availability', {
+      title: md.title, subtitle: `Be on for ${md.kickoff}`, club: clubName(guild.id),
+    });
+    return { embeds: [banner, embed], files: [file], components: [row] };
+  }
+  // edits keep the banner image that is already attached to the message
+  return { embeds: [bannerEmbed('availability'), embed], components: [row] };
+}
+
+function saveAvailability(id, userId, status) {
+  db.prepare(
+    'INSERT INTO availability (matchday_id,user_id,status) VALUES (?,?,?) ON CONFLICT(matchday_id,user_id) DO UPDATE SET status=excluded.status',
+  ).run(id, userId, status);
+}
+
+async function refreshMatchday(client, id) {
+  const md = db.prepare('SELECT * FROM matchdays WHERE id=?').get(id);
+  if (!md || !md.message_id) return;
+  const channel = await client.channels.fetch(md.channel_id);
+  const msg = await channel.messages.fetch(md.message_id);
+  await msg.edit(await buildMatchday(channel.guild, id));
+}
+
+// Slash command: /matchday
+async function create(i) {
+  await i.deferReply({ flags: EPH });
+  const info = db.prepare(
+    'INSERT INTO matchdays (guild_id,channel_id,title,kickoff,created_by,created_at) VALUES (?,?,?,?,?,?)',
+  ).run(i.guildId, i.channelId, i.options.getString('title'), i.options.getString('time'), i.user.id, Date.now());
+  const id = Number(info.lastInsertRowid);
+  const ping = pingParts(i.options.getString('ping'));
+  const payload = await buildMatchday(i.guild, id, { fresh: true });
+  const msg = await i.channel.send({
+    ...payload,
+    content: ping.text ? `${ping.text} 📅 **${i.options.getString('title')}** · be on for **${i.options.getString('time')}**. Tell us if you can play below!` : undefined,
+    allowedMentions: ping.allowedMentions,
+  });
+  db.prepare('UPDATE matchdays SET message_id=? WHERE id=?').run(msg.id, id);
+  await i.editReply('Availability post created ✅');
+}
+
+const POSITIONS_PROMPT = { min: 1, max: 4, placeholder: 'Choose every position you play (up to 4)' };
+
+// Buttons: avail:set:<id>:<status> | avail:pos:<id>
+async function handle(i, [action, id, status]) {
+  if (action === 'pos') {
+    return i.reply({
+      content: 'Choose **every position you can play** (up to 4). If you pick more than one, you will be asked which is your main.',
+      components: [positionSelect(`profile:regmain:${id}:none`, POSITIONS_PROMPT)],
+      flags: EPH,
+    });
+  }
+  if (action !== 'set') return undefined;
+  const p = db.prepare('SELECT main_pos FROM players WHERE guild_id=? AND user_id=?').get(i.guildId, i.user.id);
+  if (!p || !p.main_pos) {
+    // short private registration: pick the positions you play first
+    return i.reply({
+      content: 'Before you respond, choose **every position you can play** (up to 4):',
+      components: [positionSelect(`profile:regmain:${id}:${status}`, POSITIONS_PROMPT)],
+      flags: EPH,
+    });
+  }
+  saveAvailability(id, i.user.id, status);
+  await i.deferUpdate();
+  await i.editReply(await buildMatchday(i.guild, id));
+  return undefined;
+}
+
+module.exports = { buildMatchday, refreshMatchday, saveAvailability, create, handle };
