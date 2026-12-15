@@ -38,9 +38,11 @@ async function pick(i) {
   if (!current) return i.reply({ content: 'There is no Starting XI yet. A manager must post `/lineup` first.', flags: EPH });
   const { lineup, round } = current;
   if (round.locked) return i.reply({ content: 'Fantasy picks are locked for this friendly.', flags: EPH });
+  // Acknowledge immediately; fetching roster member names can exceed Discord's 3-second deadline.
+  await i.deferReply({ flags: EPH });
   // Fantasy selections come from the club roster, not the current or previous Starting XI.
   const roster = rosterRows(i.guildId);
-  if (roster.length < 4) return i.reply({ content: 'The club roster needs at least four registered players before fantasy picks can be made. Add players to the club roster first.', flags: EPH });
+  if (roster.length < 4) return i.editReply({ content: 'The club roster needs at least four registered players before fantasy picks can be made. Add players to the club roster first.' });
   const ids = roster.map((r) => r.user_id);
   const names = await namesFor(i.guild, ids);
   // Load previous choices before building the menu. Referencing `existing`
@@ -57,7 +59,7 @@ async function pick(i) {
     .setPlaceholder('Choose exactly four club players')
     .setMinValues(4).setMaxValues(4).addOptions(options);
   // Mark the member's previous choices as defaults so the menu can be edited.
-  return i.reply({ content: `Choose **four players** from the club roster for fantasy round **${lineup.title}**. They do not need to be in a Starting XI. Different members may select the same players.`, components: [new ActionRowBuilder().addComponents(menu)], flags: EPH });
+  return i.editReply({ content: `Choose **four players** from the club roster for fantasy round **${lineup.title}**. They do not need to be in a Starting XI. Different members may select the same players.`, components: [new ActionRowBuilder().addComponents(menu)] });
 }
 
 async function handle(i, [action, roundId]) {
