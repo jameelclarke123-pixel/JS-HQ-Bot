@@ -9,26 +9,15 @@ const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
 const DEFENSIVE = new Set(['GK', 'CB', 'LCB', 'RCB', 'CCB', 'LB', 'RB']);
 
 function latestLineup(guildId) {
-  // Use the newest lineup that actually has at least four assigned starting
-  // positions. A newer empty draft must not hide a fully assigned Starting XI.
-  // Reserve slots (SUB1, SUB2, ...) do not count as starters.
-  return db.prepare(`
-    SELECT l.*
-    FROM lineups l
-    WHERE l.guild_id=?
-      AND (SELECT COUNT(*) FROM lineup_slots ls
-           WHERE ls.lineup_id=l.id AND ls.slot NOT LIKE 'SUB%') >= 4
-    ORDER BY l.id DESC
-    LIMIT 1
-  `).get(guildId);
+  return db.prepare('SELECT * FROM lineups WHERE guild_id=? ORDER BY id DESC LIMIT 1').get(guildId);
 }
 function ensureRound(lineup) {
   db.prepare('INSERT OR IGNORE INTO fantasy_rounds (guild_id,lineup_id,created_at) VALUES (?,?,?)')
     .run(lineup.guild_id, lineup.id, Date.now());
   return db.prepare('SELECT * FROM fantasy_rounds WHERE lineup_id=?').get(lineup.id);
 }
-function starterRows(lineupId) {
-  return db.prepare("SELECT slot,user_id FROM lineup_slots WHERE lineup_id=? AND slot NOT LIKE 'SUB%' ORDER BY slot").all(lineupId);
+function rosterRows(guildId) {
+  return db.prepare('SELECT user_id,main_pos FROM players WHERE guild_id=? ORDER BY user_id').all(guildId);
 }
 function roundForGuild(guildId) {
   const lineup = latestLineup(guildId);
@@ -49,25 +38,26 @@ async function pick(i) {
   if (!current) return i.reply({ content: 'There is no Starting XI yet. A manager must post `/lineup` first.', flags: EPH });
   const { lineup, round } = current;
   if (round.locked) return i.reply({ content: 'Fantasy picks are locked for this friendly.', flags: EPH });
-  const starters = starterRows(lineup.id);
-  if (starters.length < 4) return i.reply({ content: 'The Starting XI needs at least four assigned starters before fantasy picks can be made.', flags: EPH });
-  const ids = starters.map((r) => r.user_id);
+  // Fantasy selections come from the club roster, not the current or previous Starting XI.
+  const roster = rosterRows(i.guildId);
+  if (roster.length < 4) return i.reply({ content: 'The club roster needs at least four registered players before fantasy picks can be made. Add players to the club roster first.', flags: EPH });
+  const ids = roster.map((r) => r.user_id);
   const names = await namesFor(i.guild, ids);
   // Load previous choices before building the menu. Referencing `existing`
   // inside the map before its declaration throws a ReferenceError and makes
   // Discord display the generic “Something went wrong” interaction message.
   const existing = db.prepare('SELECT player_id FROM fantasy_picks WHERE round_id=? AND user_id=?').all(round.id, i.user.id).map((r) => r.player_id);
-  const options = starters.slice(0, 25).map((r) => ({
-    label: `${r.slot} – ${names.get(r.user_id)}`.slice(0, 100),
+  const options = roster.slice(0, 25).map((r) => ({
+    label: `${names.get(r.user_id)}${r.main_pos ? ` · ${r.main_pos}` : ''}`.slice(0, 100),
     value: r.user_id, default: existing.includes(r.user_id),
-    description: `Starting XI · ${r.slot}`.slice(0, 100),
+    description: 'Club roster player — does not need to be in a lineup'.slice(0, 100),
   }));
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`fantasy:pick:${round.id}`)
-    .setPlaceholder('Choose exactly four Starting XI players')
+    .setPlaceholder('Choose exactly four club players')
     .setMinValues(4).setMaxValues(4).addOptions(options);
   // Mark the member's previous choices as defaults so the menu can be edited.
-  return i.reply({ content: `Choose **four players** for fantasy round **${lineup.title}**. Different members may select the same players.`, components: [new ActionRowBuilder().addComponents(menu)], flags: EPH });
+  return i.reply({ content: `Choose **four players** from the club roster for fantasy round **${lineup.title}**. They do not need to be in a Starting XI. Different members may select the same players.`, components: [new ActionRowBuilder().addComponents(menu)], flags: EPH });
 }
 
 async function handle(i, [action, roundId]) {
@@ -75,11 +65,12 @@ async function handle(i, [action, roundId]) {
   const round = db.prepare('SELECT * FROM fantasy_rounds WHERE id=? AND guild_id=?').get(Number(roundId), i.guildId);
   if (!round) return i.reply({ content: 'That fantasy round no longer exists.', flags: EPH });
   if (round.locked) return i.reply({ content: 'This friendly is locked; picks cannot be changed.', flags: EPH });
-  const starters = starterRows(round.lineup_id);
-  const allowed = new Map(starters.map((r) => [r.user_id, r.slot]));
+  // Validate against the current registered club roster, not lineup_slots.
+  const roster = rosterRows(i.guildId);
+  const allowed = new Map(roster.map((r) => [r.user_id, r.main_pos || 'FLEX']));
   const values = [...new Set(i.values)];
   if (values.length !== 4 || values.some((id) => !allowed.has(id))) {
-    return i.reply({ content: 'Select exactly four players from the current Starting XI.', flags: EPH });
+    return i.reply({ content: 'Select exactly four registered players from the club roster.', flags: EPH });
   }
   db.prepare('DELETE FROM fantasy_picks WHERE round_id=? AND user_id=?').run(round.id, i.user.id);
   const insert = db.prepare('INSERT INTO fantasy_picks (round_id,user_id,player_id,slot) VALUES (?,?,?,?)');
