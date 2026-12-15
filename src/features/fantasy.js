@@ -9,7 +9,18 @@ const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
 const DEFENSIVE = new Set(['GK', 'CB', 'LCB', 'RCB', 'CCB', 'LB', 'RB']);
 
 function latestLineup(guildId) {
-  return db.prepare('SELECT * FROM lineups WHERE guild_id=? ORDER BY id DESC LIMIT 1').get(guildId);
+  // Use the newest lineup that actually has at least four assigned starting
+  // positions. A newer empty draft must not hide a fully assigned Starting XI.
+  // Reserve slots (SUB1, SUB2, ...) do not count as starters.
+  return db.prepare(`
+    SELECT l.*
+    FROM lineups l
+    WHERE l.guild_id=?
+      AND (SELECT COUNT(*) FROM lineup_slots ls
+           WHERE ls.lineup_id=l.id AND ls.slot NOT LIKE 'SUB%') >= 4
+    ORDER BY l.id DESC
+    LIMIT 1
+  `).get(guildId);
 }
 function ensureRound(lineup) {
   db.prepare('INSERT OR IGNORE INTO fantasy_rounds (guild_id,lineup_id,created_at) VALUES (?,?,?)')
