@@ -42,12 +42,15 @@ async function pick(i) {
   if (starters.length < 4) return i.reply({ content: 'The Starting XI needs at least four assigned starters before fantasy picks can be made.', flags: EPH });
   const ids = starters.map((r) => r.user_id);
   const names = await namesFor(i.guild, ids);
+  // Load previous choices before building the menu. Referencing `existing`
+  // inside the map before its declaration throws a ReferenceError and makes
+  // Discord display the generic “Something went wrong” interaction message.
+  const existing = db.prepare('SELECT player_id FROM fantasy_picks WHERE round_id=? AND user_id=?').all(round.id, i.user.id).map((r) => r.player_id);
   const options = starters.slice(0, 25).map((r) => ({
     label: `${r.slot} – ${names.get(r.user_id)}`.slice(0, 100),
     value: r.user_id, default: existing.includes(r.user_id),
     description: `Starting XI · ${r.slot}`.slice(0, 100),
   }));
-  const existing = db.prepare('SELECT player_id FROM fantasy_picks WHERE round_id=? AND user_id=?').all(round.id, i.user.id).map((r) => r.player_id);
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`fantasy:pick:${round.id}`)
     .setPlaceholder('Choose exactly four Starting XI players')
