@@ -10,6 +10,7 @@ const lineup = require('./src/features/lineup');
 const potn = require('./src/features/potn');
 const trials = require('./src/features/trials');
 const ea = require('./src/features/ea');
+const fantasy = require('./src/features/fantasy');
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
 
@@ -20,7 +21,7 @@ for (const file of fs.readdirSync(path.join(__dirname, 'src/commands')).filter((
 }
 
 // customId prefix -> handler
-const handlers = { avail: matchday.handle, profile: profile.handle, lineup: lineup.handle, potn: potn.handle, apply: trials.handle, ea: ea.handle };
+const handlers = { avail: matchday.handle, profile: profile.handle, lineup: lineup.handle, potn: potn.handle, apply: trials.handle, ea: ea.handle, fantasy: fantasy.handle };
 
 client.once(Events.ClientReady, (c) => {
   console.log(`Logged in as ${c.user.tag}`);

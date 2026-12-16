@@ -1,0 +1,15 @@
+JS HQ Fantasy fix patch
+
+This is a PATCH ZIP containing only changed files. It does not include or replace club.db, club.db-wal, club.db-shm, .env, or node_modules.
+
+Apply these four files to the matching paths in your existing project:
+- index.js
+- src/db.js
+- src/features/fantasy.js
+- src/commands/fantasy-pick.js
+
+Do not delete or replace your existing database files. Keep your Railway DB volume and environment variables unchanged. Back up the current database before deploying any code changes.
+
+No slash-command redeployment is required; the /fantasy-pick command already exists and its description change is optional. Restart/redeploy the bot after applying the patch.
+
+The patch adds the missing Fantasy SQLite tables using CREATE TABLE IF NOT EXISTS, connects the fantasy component handler, acknowledges the pick/team commands promptly, and saves the four picks in a single SQLite transaction.

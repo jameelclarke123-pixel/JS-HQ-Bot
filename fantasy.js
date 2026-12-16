@@ -1,0 +1,195 @@
+// Fantasy scoring is deliberately restricted to EA friendlyMatch records.
+const {
+  EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder,
+} = require('discord.js');
+const db = require('../db');
+const { isManager, EPH, getSetting } = require('../utils');
+
+const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+const DEFENSIVE = new Set(['GK', 'CB', 'LCB', 'RCB', 'CCB', 'LB', 'RB']);
+
+function latestLineup(guildId) {
+  return db.prepare('SELECT * FROM lineups WHERE guild_id=? ORDER BY id DESC LIMIT 1').get(guildId);
+}
+function ensureRound(lineup) {
+  db.prepare('INSERT OR IGNORE INTO fantasy_rounds (guild_id,lineup_id,created_at) VALUES (?,?,?)')
+    .run(lineup.guild_id, lineup.id, Date.now());
+  return db.prepare('SELECT * FROM fantasy_rounds WHERE lineup_id=?').get(lineup.id);
+}
+function rosterRows(guildId) {
+  return db.prepare('SELECT user_id,main_pos FROM players WHERE guild_id=? ORDER BY user_id').all(guildId);
+}
+function roundForGuild(guildId) {
+  const lineup = latestLineup(guildId);
+  return lineup ? { lineup, round: ensureRound(lineup) } : null;
+}
+function namesFor(guild, ids) {
+  const map = new Map();
+  for (const id of ids) {
+    const member = guild.members.cache.get(id);
+    map.set(id, member ? member.displayName : `Player ${id.slice(-4)}`);
+  }
+  return map;
+}
+
+async function pick(i) {
+  // Acknowledge immediately so Discord does not expire the interaction while
+  // the roster and menu are being prepared.
+  await i.deferReply({ flags: EPH });
+  const current = roundForGuild(i.guildId);
+  if (!current) return i.editReply({ content: 'There is no Starting XI yet. A manager must post `/lineup` first.' });
+  const { lineup, round } = current;
+  if (round.locked) return i.editReply({ content: 'Fantasy picks are locked for this friendly.' });
+  // Fantasy selections come from the club roster, not the current or previous Starting XI.
+  const roster = rosterRows(i.guildId);
+  if (roster.length < 4) return i.editReply({ content: 'The club roster needs at least four registered players before fantasy picks can be made. Add players to the club roster first.' });
+  const ids = roster.map((r) => r.user_id);
+  const names = namesFor(i.guild, ids);
+  // Load previous choices before building the menu. Referencing `existing`
+  // inside the map before its declaration throws a ReferenceError and makes
+  // Discord display the generic “Something went wrong” interaction message.
+  const existing = db.prepare('SELECT player_id FROM fantasy_picks WHERE round_id=? AND user_id=?').all(round.id, i.user.id).map((r) => r.player_id);
+  const options = roster.slice(0, 25).map((r) => ({
+    label: `${names.get(r.user_id)}${r.main_pos ? ` · ${r.main_pos}` : ''}`.slice(0, 100),
+    value: r.user_id, default: existing.includes(r.user_id),
+    description: 'Club roster player — does not need to be in a lineup'.slice(0, 100),
+  }));
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(`fantasy:pick:${round.id}`)
+    .setPlaceholder('Choose exactly four club players')
+    .setMinValues(4).setMaxValues(4).addOptions(options);
+  // Mark the member's previous choices as defaults so the menu can be edited.
+  return i.editReply({ content: `Choose **four players** from the club roster for fantasy round **${lineup.title}**. They do not need to be in a Starting XI. Different members may select the same players.`, components: [new ActionRowBuilder().addComponents(menu)] });
+}
+
+async function handle(i, [action, roundId]) {
+  if (action !== 'pick') return;
+  const round = db.prepare('SELECT * FROM fantasy_rounds WHERE id=? AND guild_id=?').get(Number(roundId), i.guildId);
+  if (!round) return i.reply({ content: 'That fantasy round no longer exists.', flags: EPH });
+  if (round.locked) return i.reply({ content: 'This friendly is locked; picks cannot be changed.', flags: EPH });
+  // Validate against the current registered club roster, not lineup_slots.
+  const roster = rosterRows(i.guildId);
+  const allowed = new Map(roster.map((r) => [r.user_id, r.main_pos || 'FLEX']));
+  const values = [...new Set(i.values)];
+  if (values.length !== 4 || values.some((id) => !allowed.has(id))) {
+    return i.reply({ content: 'Select exactly four registered players from the club roster.', flags: EPH });
+  }
+  // Save all four choices as one transaction so a failure cannot leave a
+  // partially-saved team. The rows persist in club.db across bot restarts.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('DELETE FROM fantasy_picks WHERE round_id=? AND user_id=?').run(round.id, i.user.id);
+    const insert = db.prepare('INSERT INTO fantasy_picks (round_id,user_id,player_id,slot) VALUES (?,?,?,?)');
+    for (const id of values) insert.run(round.id, i.user.id, id, allowed.get(id));
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return i.update({ content: '✅ Your four fantasy picks have been saved to the club database. You can change them until a manager locks the friendly.', components: [] });
+}
+
+function lock(i) {
+  if (!isManager(i.member)) return i.reply({ content: 'Managers only.', flags: EPH });
+  const current = roundForGuild(i.guildId);
+  if (!current) return i.reply({ content: 'Post a Starting XI with `/lineup` before locking fantasy picks.', flags: EPH });
+  if (current.round.locked) return i.reply({ content: `Fantasy picks are already locked for **${current.lineup.title}**.`, flags: EPH });
+  db.prepare('UPDATE fantasy_rounds SET locked=1,locked_at=? WHERE id=?').run(Date.now(), current.round.id);
+  const picks = db.prepare('SELECT COUNT(*) c FROM fantasy_picks WHERE round_id=?').get(current.round.id).c;
+  return i.reply({ content: `🔒 Fantasy picks locked for **${current.lineup.title}**. ${picks} member team(s) submitted. The bot will score this round when EA records a friendly result.`, flags: EPH });
+}
+
+async function team(i) {
+  await i.deferReply({ flags: EPH });
+  const current = roundForGuild(i.guildId);
+  if (!current) return i.editReply({ content: 'No Starting XI is available for fantasy yet.' });
+  const rows = db.prepare('SELECT player_id,slot FROM fantasy_picks WHERE round_id=? AND user_id=? ORDER BY slot').all(current.round.id, i.user.id);
+  const labels = rows.map((r) => {
+    const m = i.guild.members.cache.get(r.player_id);
+    return `**${r.slot}** – ${m ? m.displayName : `Player ${r.player_id.slice(-4)}`}`;
+  });
+  return i.editReply({ content: `**Your fantasy team · ${current.lineup.title}**\n${labels.length ? labels.join('\n') : 'You have not selected your four players yet.'}\n\nStatus: ${current.round.locked ? '🔒 Locked' : '🟢 Picks open'}` });
+}
+
+function memberTotals(guildId) {
+  return db.prepare(`SELECT p.user_id, SUM(s.points) points
+    FROM fantasy_picks p JOIN fantasy_player_scores s
+      ON s.round_id=p.round_id AND s.player_id=p.player_id
+    JOIN fantasy_rounds r ON r.id=p.round_id
+    WHERE r.guild_id=? GROUP BY p.user_id ORDER BY points DESC`).all(guildId);
+}
+function leaderboard(i) {
+  const rows = memberTotals(i.guildId);
+  const body = rows.length ? rows.slice(0, 20).map((r, n) => `${['🥇','🥈','🥉'][n] || `**${n + 1}.**`} <@${r.user_id}> — **${num(r.points)} pts**`).join('\n') : 'No fantasy points yet. Lock a friendly and wait for its EA result.';
+  return i.reply({ embeds: [new EmbedBuilder().setColor(0xf1c40f).setTitle('🏆 Fantasy Leaderboard').setDescription(body)], flags: EPH });
+}
+
+function latestResults(guildId) {
+  const r = db.prepare(`SELECT s.player_name, SUM(s.points) points
+    FROM fantasy_player_scores s JOIN fantasy_rounds fr ON fr.id=s.round_id
+    WHERE fr.guild_id=? AND s.match_id=(SELECT s2.match_id FROM fantasy_player_scores s2 JOIN fantasy_rounds fr2 ON fr2.id=s2.round_id WHERE fr2.guild_id=? ORDER BY s2.rowid DESC LIMIT 1)
+    GROUP BY s.player_id ORDER BY points DESC LIMIT 5`).all(guildId, guildId);
+  return r;
+}
+function results(i) {
+  const rows = latestResults(i.guildId);
+  return i.reply({ content: rows.length ? `**Top fantasy players – latest friendly**\n${rows.map((r, n) => `${n + 1}. **${r.player_name}** — ${r.points} pts`).join('\n')}` : 'No fantasy results have been recorded yet.', flags: EPH });
+}
+function history(i) {
+  const rows = db.prepare(`SELECT em.match_id, em.opponent, em.ts, em.goals_for, em.goals_against, fr.lineup_id,
+      COUNT(DISTINCT fps.player_id) players
+    FROM fantasy_processed_matches fpm JOIN fantasy_rounds fr ON fr.id=fpm.round_id
+    JOIN ea_matches em ON em.guild_id=fr.guild_id AND em.match_id=fpm.match_id
+    LEFT JOIN fantasy_player_scores fps ON fps.round_id=fr.id AND fps.match_id=fpm.match_id
+    WHERE fr.guild_id=? GROUP BY em.match_id ORDER BY em.ts DESC LIMIT 10`).all(i.guildId);
+  const body = rows.length ? rows.map((r) => `• **${r.goals_for}–${r.goals_against} vs ${r.opponent}** · <t:${r.ts}:d> · ${r.players} fantasy players scored`).join('\n') : 'No completed fantasy friendlies yet.';
+  return i.reply({ content: `**Fantasy history**\n${body}`, flags: EPH });
+}
+function reset(i) {
+  if (!isManager(i.member)) return i.reply({ content: 'Managers only.', flags: EPH });
+  db.prepare('DELETE FROM fantasy_player_scores WHERE round_id IN (SELECT id FROM fantasy_rounds WHERE guild_id=?)').run(i.guildId);
+  db.prepare('DELETE FROM fantasy_processed_matches WHERE round_id IN (SELECT id FROM fantasy_rounds WHERE guild_id=?)').run(i.guildId);
+  db.prepare('DELETE FROM fantasy_picks WHERE round_id IN (SELECT id FROM fantasy_rounds WHERE guild_id=?)').run(i.guildId);
+  db.prepare('DELETE FROM fantasy_rounds WHERE guild_id=?').run(i.guildId);
+  return i.reply({ content: 'Fantasy competition reset. All fantasy picks, rounds and fantasy scores for this server have been cleared. EA match history is unchanged.', flags: EPH });
+}
+
+function scorePlayer(p, goalsAgainst, slot) {
+  const parts = [];
+  const add = (label, pts) => { if (pts) parts.push({ label, pts }); };
+  add(`${p.goals} goal(s)`, num(p.goals) * 5);
+  add(`${p.assists} assist(s)`, num(p.assists) * 3);
+  if (goalsAgainst === 0 && DEFENSIVE.has(slot)) add('Clean sheet', 4);
+  add(`${Math.floor(num(p.saves) / 3)} save bonus`, Math.floor(num(p.saves) / 3) * 2);
+  if (num(p.rating) >= 9) add(`Rating ${num(p.rating).toFixed(1)}`, 4);
+  else if (num(p.rating) >= 8) add(`Rating ${num(p.rating).toFixed(1)}`, 2);
+  if (num(p.mom)) add('Man of the match', 3);
+  return { points: parts.reduce((sum, x) => sum + x.pts, 0), parts };
+}
+
+// Called only after a newly discovered friendlyMatch has been saved by the EA syncer.
+function processFriendly(guildId, match) {
+  // Associate the result with the newest locked Starting XI that existed before this match.
+  // This also prevents a first-time EA sync from awarding old friendlies to a new fantasy round.
+  const round = db.prepare(`SELECT fr.* FROM fantasy_rounds fr
+    JOIN lineups l ON l.id=fr.lineup_id
+    WHERE fr.guild_id=? AND fr.locked=1 AND l.created_at<=?
+    ORDER BY l.created_at DESC LIMIT 1`).get(guildId, num(match.ts) * 1000);
+  if (!round || db.prepare('SELECT 1 FROM fantasy_processed_matches WHERE round_id=? AND match_id=?').get(round.id, match.matchId)) return false;
+  const picks = db.prepare(`SELECT DISTINCT fp.player_id, fp.slot, el.ea_name
+    FROM fantasy_picks fp LEFT JOIN ea_links el ON el.guild_id=? AND el.user_id=fp.player_id
+    WHERE fp.round_id=?`).all(guildId, round.id);
+  const byName = new Map(match.players.map((p) => [String(p.name).toLowerCase(), p]));
+  const insert = db.prepare('INSERT OR REPLACE INTO fantasy_player_scores (round_id,match_id,player_id,player_name,points,breakdown) VALUES (?,?,?,?,?,?)');
+  for (const pick of picks) {
+    if (!pick.ea_name) continue; // needs /link to associate Discord member with EA player
+    const p = byName.get(pick.ea_name.toLowerCase());
+    if (!p) continue;
+    const scored = scorePlayer(p, match.ga, pick.slot);
+    insert.run(round.id, match.matchId, pick.player_id, p.name, scored.points, JSON.stringify(scored.parts));
+  }
+  db.prepare('INSERT OR IGNORE INTO fantasy_processed_matches (round_id,match_id,processed_at) VALUES (?,?,?)').run(round.id, match.matchId, Date.now());
+  return true;
+}
+
+module.exports = { pick, handle, lock, team, leaderboard, results, history, reset, processFriendly };
