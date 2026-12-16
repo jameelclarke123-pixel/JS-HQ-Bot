@@ -8,6 +8,7 @@ const {
   getSetting, setSetting, footer, activeSeason, isManager, EPH,
 } = require('../utils');
 const eaClient = require('../ea');
+const fantasy = require('./fantasy');
 
 const TYPES = ['leagueMatch', 'friendlyMatch', 'playoffMatch'];
 const TYPE_LABEL = { leagueMatch: 'League', friendlyMatch: 'Friendly', playoffMatch: 'Playoff' };
@@ -203,7 +204,13 @@ async function syncGuild(client, guildId, { silent = false } = {}) {
     try {
       for (const raw of await eaClient.getMatches(clubId, platform, type)) {
         const pm = parseMatch(raw, clubId);
-        if (pm && saveMatch(guildId, type, pm, silent)) added.push(pm);
+        if (!pm) continue;
+        if (saveMatch(guildId, type, pm, silent)) added.push(pm);
+        // Fantasy scoring must run after EA match data is saved. Run it for
+        // existing friendly records too, so a previously saved match can be
+        // scored after this integration is deployed. processFriendly is
+        // idempotent and ignores matches without an eligible locked round.
+        if (type === 'friendlyMatch') fantasy.processFriendly(guildId, pm);
       }
     } catch (err) {
       errors.push(`${TYPE_LABEL[type]}: ${err.message}`);
