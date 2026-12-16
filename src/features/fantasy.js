@@ -23,8 +23,7 @@ function roundForGuild(guildId) {
   const lineup = latestLineup(guildId);
   return lineup ? { lineup, round: ensureRound(lineup) } : null;
 }
-async function namesFor(guild, ids) {
-  try { await guild.members.fetch({ user: ids }); } catch { /* show fallback labels if the member cache is unavailable */ }
+function namesFor(guild, ids) {
   const map = new Map();
   for (const id of ids) {
     const member = guild.members.cache.get(id);
@@ -34,17 +33,18 @@ async function namesFor(guild, ids) {
 }
 
 async function pick(i) {
-  const current = roundForGuild(i.guildId);
-  if (!current) return i.reply({ content: 'There is no Starting XI yet. A manager must post `/lineup` first.', flags: EPH });
-  const { lineup, round } = current;
-  if (round.locked) return i.reply({ content: 'Fantasy picks are locked for this friendly.', flags: EPH });
-  // Acknowledge immediately; fetching roster member names can exceed Discord's 3-second deadline.
+  // Acknowledge immediately so Discord does not expire the interaction while
+  // the roster and menu are being prepared.
   await i.deferReply({ flags: EPH });
+  const current = roundForGuild(i.guildId);
+  if (!current) return i.editReply({ content: 'There is no Starting XI yet. A manager must post `/lineup` first.' });
+  const { lineup, round } = current;
+  if (round.locked) return i.editReply({ content: 'Fantasy picks are locked for this friendly.' });
   // Fantasy selections come from the club roster, not the current or previous Starting XI.
   const roster = rosterRows(i.guildId);
   if (roster.length < 4) return i.editReply({ content: 'The club roster needs at least four registered players before fantasy picks can be made. Add players to the club roster first.' });
   const ids = roster.map((r) => r.user_id);
-  const names = await namesFor(i.guild, ids);
+  const names = namesFor(i.guild, ids);
   // Load previous choices before building the menu. Referencing `existing`
   // inside the map before its declaration throws a ReferenceError and makes
   // Discord display the generic “Something went wrong” interaction message.
@@ -74,10 +74,19 @@ async function handle(i, [action, roundId]) {
   if (values.length !== 4 || values.some((id) => !allowed.has(id))) {
     return i.reply({ content: 'Select exactly four registered players from the club roster.', flags: EPH });
   }
-  db.prepare('DELETE FROM fantasy_picks WHERE round_id=? AND user_id=?').run(round.id, i.user.id);
-  const insert = db.prepare('INSERT INTO fantasy_picks (round_id,user_id,player_id,slot) VALUES (?,?,?,?)');
-  for (const id of values) insert.run(round.id, i.user.id, id, allowed.get(id));
-  return i.update({ content: 'Your four fantasy picks have been saved. You can change them until a manager locks the friendly.', components: [] });
+  // Save all four choices as one transaction so a failure cannot leave a
+  // partially-saved team. The rows persist in club.db across bot restarts.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('DELETE FROM fantasy_picks WHERE round_id=? AND user_id=?').run(round.id, i.user.id);
+    const insert = db.prepare('INSERT INTO fantasy_picks (round_id,user_id,player_id,slot) VALUES (?,?,?,?)');
+    for (const id of values) insert.run(round.id, i.user.id, id, allowed.get(id));
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return i.update({ content: '✅ Your four fantasy picks have been saved to the club database. You can change them until a manager locks the friendly.', components: [] });
 }
 
 function lock(i) {
@@ -91,14 +100,15 @@ function lock(i) {
 }
 
 async function team(i) {
+  await i.deferReply({ flags: EPH });
   const current = roundForGuild(i.guildId);
-  if (!current) return i.reply({ content: 'No Starting XI is available for fantasy yet.', flags: EPH });
+  if (!current) return i.editReply({ content: 'No Starting XI is available for fantasy yet.' });
   const rows = db.prepare('SELECT player_id,slot FROM fantasy_picks WHERE round_id=? AND user_id=? ORDER BY slot').all(current.round.id, i.user.id);
-  const labels = await Promise.all(rows.map(async (r) => {
-    const m = await i.guild.members.fetch(r.player_id).catch(() => null);
-    return `**${r.slot}** – ${m ? m.displayName : 'Unknown player'}`;
-  }));
-  return i.reply({ content: `**Your fantasy team · ${current.lineup.title}**\n${labels.length ? labels.join('\n') : 'You have not selected your four players yet.'}\n\nStatus: ${current.round.locked ? '🔒 Locked' : '🟢 Picks open'}`, flags: EPH });
+  const labels = rows.map((r) => {
+    const m = i.guild.members.cache.get(r.player_id);
+    return `**${r.slot}** – ${m ? m.displayName : `Player ${r.player_id.slice(-4)}`}`;
+  });
+  return i.editReply({ content: `**Your fantasy team · ${current.lineup.title}**\n${labels.length ? labels.join('\n') : 'You have not selected your four players yet.'}\n\nStatus: ${current.round.locked ? '🔒 Locked' : '🟢 Picks open'}` });
 }
 
 function memberTotals(guildId) {
