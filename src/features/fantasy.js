@@ -163,11 +163,17 @@ function processFriendly(guildId, match) {
     JOIN lineups l ON l.id=fr.lineup_id
     WHERE fr.guild_id=? AND fr.locked=1 AND l.created_at<=?
     ORDER BY l.created_at DESC LIMIT 1`).get(guildId, num(match.ts) * 1000);
-  if (!round || db.prepare('SELECT 1 FROM fantasy_processed_matches WHERE round_id=? AND match_id=?').get(round.id, match.matchId)) return false;
+  if (!round) return false;
+  // Recalculate even when this match was processed before. A player may have
+  // linked their EA name after the first pass, or the scoring integration may
+  // have been installed after the match was saved. Replacing this match's
+  // scores makes repeated syncs safe and prevents duplicate points.
   const picks = db.prepare(`SELECT DISTINCT fp.player_id, fp.slot, el.ea_name
     FROM fantasy_picks fp LEFT JOIN ea_links el ON el.guild_id=? AND el.user_id=fp.player_id
     WHERE fp.round_id=?`).all(guildId, round.id);
   const byName = new Map(match.players.map((p) => [String(p.name).toLowerCase(), p]));
+  // Remove only this match's scores for this round before rebuilding them.
+  db.prepare('DELETE FROM fantasy_player_scores WHERE round_id=? AND match_id=?').run(round.id, match.matchId);
   const insert = db.prepare('INSERT OR REPLACE INTO fantasy_player_scores (round_id,match_id,player_id,player_name,points,breakdown) VALUES (?,?,?,?,?,?)');
   for (const pick of picks) {
     if (!pick.ea_name) continue; // needs /link to associate Discord member with EA player
@@ -176,7 +182,8 @@ function processFriendly(guildId, match) {
     const scored = scorePlayer(p, match.ga, pick.slot);
     insert.run(round.id, match.matchId, pick.player_id, p.name, scored.points, JSON.stringify(scored.parts));
   }
-  db.prepare('INSERT OR IGNORE INTO fantasy_processed_matches (round_id,match_id,processed_at) VALUES (?,?,?)').run(round.id, match.matchId, Date.now());
+  db.prepare(`INSERT INTO fantasy_processed_matches (round_id,match_id,processed_at) VALUES (?,?,?)
+    ON CONFLICT(round_id,match_id) DO UPDATE SET processed_at=excluded.processed_at`).run(round.id, match.matchId, Date.now());
   return true;
 }
 
