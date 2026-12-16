@@ -6,7 +6,7 @@ const db = require('../db');
 const { isManager, EPH, getSetting } = require('../utils');
 
 const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
-const DEFENSIVE = new Set(['GK', 'CB', 'LCB', 'RCB', 'CCB', 'LB', 'RB']);
+const DEFENSIVE = new Set(['GK', 'DEF', 'CB', 'LCB', 'RCB', 'CCB', 'LB', 'RB']);
 
 function latestLineup(guildId) {
   return db.prepare('SELECT * FROM lineups WHERE guild_id=? ORDER BY id DESC LIMIT 1').get(guildId);
@@ -23,7 +23,8 @@ function roundForGuild(guildId) {
   const lineup = latestLineup(guildId);
   return lineup ? { lineup, round: ensureRound(lineup) } : null;
 }
-function namesFor(guild, ids) {
+async function namesFor(guild, ids) {
+  try { await guild.members.fetch({ user: ids }); } catch { /* show fallback labels if the member cache is unavailable */ }
   const map = new Map();
   for (const id of ids) {
     const member = guild.members.cache.get(id);
@@ -33,18 +34,15 @@ function namesFor(guild, ids) {
 }
 
 async function pick(i) {
-  // Acknowledge immediately so Discord does not expire the interaction while
-  // the roster and menu are being prepared.
-  await i.deferReply({ flags: EPH });
   const current = roundForGuild(i.guildId);
-  if (!current) return i.editReply({ content: 'There is no Starting XI yet. A manager must post `/lineup` first.' });
+  if (!current) return i.reply({ content: 'There is no Starting XI yet. A manager must post `/lineup` first.', flags: EPH });
   const { lineup, round } = current;
-  if (round.locked) return i.editReply({ content: 'Fantasy picks are locked for this friendly.' });
+  if (round.locked) return i.reply({ content: 'Fantasy picks are locked for this friendly.', flags: EPH });
   // Fantasy selections come from the club roster, not the current or previous Starting XI.
   const roster = rosterRows(i.guildId);
-  if (roster.length < 4) return i.editReply({ content: 'The club roster needs at least four registered players before fantasy picks can be made. Add players to the club roster first.' });
+  if (roster.length < 4) return i.reply({ content: 'The club roster needs at least four registered players before fantasy picks can be made. Add players to the club roster first.', flags: EPH });
   const ids = roster.map((r) => r.user_id);
-  const names = namesFor(i.guild, ids);
+  const names = await namesFor(i.guild, ids);
   // Load previous choices before building the menu. Referencing `existing`
   // inside the map before its declaration throws a ReferenceError and makes
   // Discord display the generic “Something went wrong” interaction message.
@@ -59,7 +57,7 @@ async function pick(i) {
     .setPlaceholder('Choose exactly four club players')
     .setMinValues(4).setMaxValues(4).addOptions(options);
   // Mark the member's previous choices as defaults so the menu can be edited.
-  return i.editReply({ content: `Choose **four players** from the club roster for fantasy round **${lineup.title}**. They do not need to be in a Starting XI. Different members may select the same players.`, components: [new ActionRowBuilder().addComponents(menu)] });
+  return i.reply({ content: `Choose **four players** from the club roster for fantasy round **${lineup.title}**. They do not need to be in a Starting XI. Different members may select the same players.`, components: [new ActionRowBuilder().addComponents(menu)], flags: EPH });
 }
 
 async function handle(i, [action, roundId]) {
@@ -74,19 +72,10 @@ async function handle(i, [action, roundId]) {
   if (values.length !== 4 || values.some((id) => !allowed.has(id))) {
     return i.reply({ content: 'Select exactly four registered players from the club roster.', flags: EPH });
   }
-  // Save all four choices as one transaction so a failure cannot leave a
-  // partially-saved team. The rows persist in club.db across bot restarts.
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    db.prepare('DELETE FROM fantasy_picks WHERE round_id=? AND user_id=?').run(round.id, i.user.id);
-    const insert = db.prepare('INSERT INTO fantasy_picks (round_id,user_id,player_id,slot) VALUES (?,?,?,?)');
-    for (const id of values) insert.run(round.id, i.user.id, id, allowed.get(id));
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
-  return i.update({ content: '✅ Your four fantasy picks have been saved to the club database. You can change them until a manager locks the friendly.', components: [] });
+  db.prepare('DELETE FROM fantasy_picks WHERE round_id=? AND user_id=?').run(round.id, i.user.id);
+  const insert = db.prepare('INSERT INTO fantasy_picks (round_id,user_id,player_id,slot) VALUES (?,?,?,?)');
+  for (const id of values) insert.run(round.id, i.user.id, id, allowed.get(id));
+  return i.update({ content: 'Your four fantasy picks have been saved. You can change them until a manager locks the friendly.', components: [] });
 }
 
 function lock(i) {
@@ -100,15 +89,14 @@ function lock(i) {
 }
 
 async function team(i) {
-  await i.deferReply({ flags: EPH });
   const current = roundForGuild(i.guildId);
-  if (!current) return i.editReply({ content: 'No Starting XI is available for fantasy yet.' });
+  if (!current) return i.reply({ content: 'No Starting XI is available for fantasy yet.', flags: EPH });
   const rows = db.prepare('SELECT player_id,slot FROM fantasy_picks WHERE round_id=? AND user_id=? ORDER BY slot').all(current.round.id, i.user.id);
-  const labels = rows.map((r) => {
-    const m = i.guild.members.cache.get(r.player_id);
-    return `**${r.slot}** – ${m ? m.displayName : `Player ${r.player_id.slice(-4)}`}`;
-  });
-  return i.editReply({ content: `**Your fantasy team · ${current.lineup.title}**\n${labels.length ? labels.join('\n') : 'You have not selected your four players yet.'}\n\nStatus: ${current.round.locked ? '🔒 Locked' : '🟢 Picks open'}` });
+  const labels = await Promise.all(rows.map(async (r) => {
+    const m = await i.guild.members.fetch(r.player_id).catch(() => null);
+    return `**${r.slot}** – ${m ? m.displayName : 'Unknown player'}`;
+  }));
+  return i.reply({ content: `**Your fantasy team · ${current.lineup.title}**\n${labels.length ? labels.join('\n') : 'You have not selected your four players yet.'}\n\nStatus: ${current.round.locked ? '🔒 Locked' : '🟢 Picks open'}`, flags: EPH });
 }
 
 function memberTotals(guildId) {
@@ -145,6 +133,49 @@ function history(i) {
   const body = rows.length ? rows.map((r) => `• **${r.goals_for}–${r.goals_against} vs ${r.opponent}** · <t:${r.ts}:d> · ${r.players} fantasy players scored`).join('\n') : 'No completed fantasy friendlies yet.';
   return i.reply({ content: `**Fantasy history**\n${body}`, flags: EPH });
 }
+// Read-only preview of Fantasy points from the five most recent saved friendlies.
+// It deliberately does not require a locked round, picks, or write to Fantasy tables.
+function preview(i) {
+  const matches = db.prepare(`SELECT match_id, ts, opponent, goals_for, goals_against
+    FROM ea_matches WHERE guild_id=? AND match_type='friendlyMatch'
+    ORDER BY ts DESC LIMIT 5`).all(i.guildId);
+  if (!matches.length) {
+    return i.reply({ content: 'No saved friendly results found yet. Run `/ea sync` first.', flags: EPH });
+  }
+  const totals = new Map();
+  const perMatch = [];
+  for (const match of matches) {
+    const players = db.prepare(`SELECT name, pos, rating, goals, assists, mom, saves
+      FROM ea_match_players WHERE guild_id=? AND match_id=? ORDER BY rating DESC`).all(i.guildId, match.match_id);
+    const scoredRows = [];
+    for (const p of players) {
+      const scored = scorePlayer(p, num(match.goals_against), p.pos);
+      if (!totals.has(p.name)) totals.set(p.name, { points: 0, games: 0, goals: 0, assists: 0 });
+      const total = totals.get(p.name);
+      total.points += scored.points;
+      total.games += 1;
+      total.goals += num(p.goals);
+      total.assists += num(p.assists);
+      if (scored.points > 0) scoredRows.push({ name: p.name, points: scored.points });
+    }
+    perMatch.push({ ...match, scoredRows });
+  }
+  const ranking = [...totals.entries()].sort((a, b) => b[1].points - a[1].points || a[0].localeCompare(b[0]));
+  const lines = ranking.slice(0, 25).map(([name, t], n) =>
+    `${n + 1}. **${name.replace(/([_*`~|])/g, '\\$1')}** — **${t.points} pts** · ${t.goals}G ${t.assists}A · ${t.games} matches`);
+  const matchLines = perMatch.map((m) => {
+    const top = m.scoredRows.sort((a, b) => b.points - a.points).slice(0, 3)
+      .map((r) => `${r.name}: ${r.points}`).join(', ');
+    return `• **${m.goals_for}–${m.goals_against} vs ${m.opponent}** · <t:${m.ts}:d>${top ? ` · ${top}` : ' · no positive scores'}`;
+  });
+  const embed = new EmbedBuilder().setColor(0x5865f2)
+    .setTitle('🔎 Fantasy Points Preview')
+    .setDescription(`**Read-only estimate** · latest ${matches.length} saved friendlies\n\n${lines.join('\n') || 'No player stats found.'}`)
+    .addFields({ name: 'Matches included', value: matchLines.join('\n').slice(0, 1024) })
+    .setFooter({ text: 'Preview only — does not save points or change Fantasy picks.' });
+  return i.reply({ embeds: [embed], flags: EPH });
+}
+
 function reset(i) {
   if (!isManager(i.member)) return i.reply({ content: 'Managers only.', flags: EPH });
   db.prepare('DELETE FROM fantasy_player_scores WHERE round_id IN (SELECT id FROM fantasy_rounds WHERE guild_id=?)').run(i.guildId);
@@ -192,4 +223,4 @@ function processFriendly(guildId, match) {
   return true;
 }
 
-module.exports = { pick, handle, lock, team, leaderboard, results, history, reset, processFriendly };
+module.exports = { pick, handle, lock, team, leaderboard, results, history, reset, preview, processFriendly };
