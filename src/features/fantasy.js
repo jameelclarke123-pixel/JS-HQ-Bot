@@ -147,6 +147,10 @@ function scorePlayer(p, goalsAgainst, slot) {
   const add = (label, pts) => { if (pts) parts.push({ label, pts }); };
   add(`${p.goals} goal(s)`, num(p.goals) * 5);
   add(`${p.assists} assist(s)`, num(p.assists) * 3);
+  const tackleBonus = Math.floor(num(p.tackles) / 5) * 2;
+  const interceptionBonus = Math.floor(num(p.interceptions) / 3) * 2;
+  add(`${Math.floor(num(p.tackles) / 5) * 5} tackles bonus`, tackleBonus);
+  add(`${Math.floor(num(p.interceptions) / 3) * 3} interceptions bonus`, interceptionBonus);
   if (goalsAgainst === 0 && DEFENSIVE.has(slot)) add('Clean sheet', 4);
   add(`${Math.floor(num(p.saves) / 3)} save bonus`, Math.floor(num(p.saves) / 3) * 2);
   if (num(p.rating) >= 9) add(`Rating ${num(p.rating).toFixed(1)}`, 4);

@@ -87,7 +87,7 @@ const posText = (main, others) => `**${main}** (main)${others.length ? ` · ${ot
 // After positions are saved from an availability post: apply the answer (unless status is 'none') and refresh the post.
 async function finishRegistration(i, matchdayId, status, main, others) {
   savePositions(i.guildId, i.user.id, main, others);
-  if (status !== 'none') saveAvailability(matchdayId, i.user.id, status);
+  if (status !== 'none') saveAvailability(matchdayId, i.user.id, status, i.guildId);
   await i.update({
     content: `Saved your positions: ${posText(main, others)} ✅${status !== 'none' ? ' Your response is in too.' : ''}`,
     components: [],

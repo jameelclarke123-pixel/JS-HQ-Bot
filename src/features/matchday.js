@@ -8,7 +8,8 @@ const {
 } = require('../utils');
 
 async function buildMatchday(guild, id, { fresh = false } = {}) {
-  const md = db.prepare('SELECT * FROM matchdays WHERE id=?').get(id);
+  const md = db.prepare('SELECT * FROM matchdays WHERE id=? AND guild_id=?').get(id, guild.id);
+  if (!md) throw new Error('Availability post does not belong to this server.');
   const rows = db.prepare('SELECT user_id,status FROM availability WHERE matchday_id=?').all(id);
   const count = (s) => rows.filter((r) => r.status === s).length;
 
@@ -80,7 +81,9 @@ async function buildMatchday(guild, id, { fresh = false } = {}) {
   return { embeds: [bannerEmbed('availability'), embed], components: [row] };
 }
 
-function saveAvailability(id, userId, status) {
+function saveAvailability(id, userId, status, guildId) {
+  const md = db.prepare('SELECT id FROM matchdays WHERE id=? AND guild_id=?').get(id, guildId);
+  if (!md) throw new Error('That availability post belongs to a different server or no longer exists.');
   db.prepare(
     'INSERT INTO availability (matchday_id,user_id,status) VALUES (?,?,?) ON CONFLICT(matchday_id,user_id) DO UPDATE SET status=excluded.status',
   ).run(id, userId, status);
@@ -91,7 +94,10 @@ async function refreshMatchday(client, id) {
   if (!md || !md.message_id) return;
   const channel = await client.channels.fetch(md.channel_id);
   const msg = await channel.messages.fetch(md.message_id);
-  await msg.edit(await buildMatchday(channel.guild, id));
+  const payload = await buildMatchday(channel.guild, id);
+  // Preserve the existing banner attachment when editing the post.
+  payload.attachments = [...msg.attachments.values()].map((a) => ({ id: a.id, filename: a.name }));
+  await msg.edit(payload);
 }
 
 // Slash command: /matchday
@@ -133,7 +139,9 @@ async function handle(i, [action, id, status]) {
       flags: EPH,
     });
   }
-  saveAvailability(id, i.user.id, status);
+  const md = db.prepare('SELECT id FROM matchdays WHERE id=? AND guild_id=?').get(id, i.guildId);
+  if (!md) return i.reply({ content: 'That availability post belongs to a different server or no longer exists.', flags: EPH });
+  saveAvailability(id, i.user.id, status, i.guildId);
   await i.deferUpdate();
   await i.editReply(await buildMatchday(i.guild, id));
   return undefined;

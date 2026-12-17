@@ -50,6 +50,8 @@ function fitScore(guildId, userId, slot) {
 function ticked(l) {
   if (!l.matchday_id) return [];
   const placed = new Set(slotMap(l.id).values());
+  const md = db.prepare('SELECT id FROM matchdays WHERE id=? AND guild_id=?').get(l.matchday_id, l.guild_id);
+  if (!md) return [];
   const rows = db.prepare("SELECT user_id,status FROM availability WHERE matchday_id=? AND status IN ('available','unsure')").all(l.matchday_id);
   return rows.filter((r) => !placed.has(r.user_id));
 }
@@ -338,7 +340,7 @@ function anyMemberRow(id, slot) {
 async function handle(i, parts) {
   const [action, id, extra] = parts;
   const l = db.prepare('SELECT * FROM lineups WHERE id=?').get(id);
-  if (!l) return i.reply({ content: 'This lineup no longer exists.', flags: EPH });
+  if (!l || l.guild_id !== i.guildId) return i.reply({ content: 'This lineup does not belong to this server or no longer exists.', flags: EPH });
 
   switch (action) {
     // ----- players -----
@@ -392,7 +394,7 @@ async function handle(i, parts) {
       const slots = slotMap(id);
       const names = await nameMap(i.guild, [...new Set(slots.values())]);
       const codes = [...FORMATIONS[l.formation].map((s) => s.code), ...SUB_SLOTS];
-      const md = l.matchday_id ? db.prepare('SELECT title FROM matchdays WHERE id=?').get(l.matchday_id) : null;
+      const md = l.matchday_id ? db.prepare('SELECT title FROM matchdays WHERE id=? AND guild_id=?').get(l.matchday_id, l.guild_id) : null;
       const availableCount = ticked(l).filter((r) => r.status === 'available').length;
       return i.reply({
         content: md
@@ -439,7 +441,8 @@ async function handle(i, parts) {
     // ----- one-screen lineup list -----
     case 'panel': {
       if (!isManager(i.member)) return managerOnly(i);
-      const noOne = !l.matchday_id || !db.prepare("SELECT 1 x FROM availability WHERE matchday_id=? AND status IN ('available','unsure') LIMIT 1").get(l.matchday_id);
+      const mdValid = l.matchday_id && db.prepare('SELECT 1 x FROM matchdays WHERE id=? AND guild_id=?').get(l.matchday_id, l.guild_id);
+      const noOne = !mdValid || !db.prepare("SELECT 1 x FROM availability WHERE matchday_id=? AND status IN ('available','unsure') LIMIT 1").get(l.matchday_id);
       if (noOne && !slotMap(id).size) {
         return i.reply({ content: 'Nobody has ticked Available yet (or no availability post is linked). Post `/matchday` in this channel first, or use the position picker in Manager options.', flags: EPH });
       }
