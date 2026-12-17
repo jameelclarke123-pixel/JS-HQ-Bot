@@ -259,40 +259,29 @@ function drawPlayer(ctx, s, num) {
   ctx.fillText(filled ? String(num) : '?', nx, ny);
   ctx.restore();
 
-  // name plate. Set the complete canvas text state explicitly: other pitch
-  // drawing helpers use save/restore and compositing, so do not rely on inherited state.
+  // Discord display name plate. Draw the text in its own explicit canvas state so
+  // earlier jersey/shadow drawing cannot leave a hidden font, colour, or baseline.
   const py = Y + 37 * sc, ph = 27 * sc;
   const rawName = typeof s.name === 'string' ? s.name.trim() : '';
-  const displayName = rawName || 'Unassigned';
+  const labelText = rawName || (filled ? 'Member unavailable' : '');
   ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = 'source-over';
-  ctx.shadowBlur = 0;
   ctx.font = `800 ${16.5 * sc}px ${FONT}`;
-  const label = fit(ctx, displayName.toUpperCase(), 124 * sc);
-  const pw = Math.max(ctx.measureText(label).width + 22 * sc, 70 * sc);
-  rr(ctx, X - pw / 2, py, pw, ph, 5 * sc);
-  ctx.fillStyle = filled ? '#050505' : 'rgba(5,5,5,0.82)';
-  ctx.fill();
-  ctx.strokeStyle = filled ? RED : 'rgba(255,255,255,0.45)';
-  ctx.lineWidth = 2 * sc;
-  ctx.stroke();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `900 ${16.5 * sc}px ${FONT}`;
-  ctx.fillStyle = filled ? '#ffffff' : '#c4c8ce';
-  ctx.shadowColor = '#000000';
-  ctx.shadowBlur = 3 * sc;
-  ctx.fillText(label, X, py + ph / 2);
+  const label = fit(ctx, labelText, 124 * sc);
+  const pw = Math.max(ctx.measureText(label).width + 22 * sc, 70 * sc);
+  rr(ctx, X - pw / 2, py, pw, ph, 5 * sc);
+  ctx.fillStyle = filled ? '#050505' : 'rgba(5,5,5,0.55)';
+  ctx.fill();
+  ctx.strokeStyle = filled ? RED : 'rgba(255,255,255,0.25)';
+  ctx.shadowColor = filled ? '#ff1426' : 'transparent';
+  ctx.shadowBlur = filled ? 8 : 0;
+  ctx.lineWidth = 2 * sc;
+  ctx.stroke();
   ctx.shadowBlur = 0;
-  ctx.font = `700 ${15 * sc}px ${FONT}`;
-  ctx.textBaseline = 'alphabetic';
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = 'rgba(0,0,0,0.9)';
-  ctx.strokeText(s.code, X, py + ph + 16 * sc);
-  ctx.fillStyle = '#b8bec6';
-  ctx.fillText(s.code, X, py + ph + 16 * sc);
+  ctx.fillStyle = filled ? '#ffffff' : '#8d9299';
+  ctx.globalAlpha = 1;
+  if (label) ctx.fillText(label, X, py + ph / 2);
   ctx.restore();
 }
 
