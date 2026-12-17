@@ -50,8 +50,6 @@ function fitScore(guildId, userId, slot) {
 function ticked(l) {
   if (!l.matchday_id) return [];
   const placed = new Set(slotMap(l.id).values());
-  const md = db.prepare('SELECT id FROM matchdays WHERE id=? AND guild_id=?').get(l.matchday_id, l.guild_id);
-  if (!md) return [];
   const rows = db.prepare("SELECT user_id,status FROM availability WHERE matchday_id=? AND status IN ('available','unsure')").all(l.matchday_id);
   return rows.filter((r) => !placed.has(r.user_id));
 }
@@ -97,10 +95,16 @@ async function buildLineup(guild, id) {
   const att = attendanceMap(id);
   const statusOf = (uid) => (att.get(uid) ? att.get(uid).status : 'pending');
 
-  const ids = [...new Set(slots.values())];
-  let members = new Map();
-  if (ids.length) {
-    try { members = await guild.members.fetch({ user: ids }); } catch { /* ignore */ }
+  const ids = [...new Set([...slots.values()].filter(Boolean))];
+  // Fetch each guild member by ID. Passing an array as { user: ids } is not
+  // supported consistently by discord.js and can leave the rendered names blank.
+  const members = new Map();
+  for (const uid of ids) {
+    let member = guild.members.cache.get(uid) || null;
+    if (!member) {
+      try { member = await guild.members.fetch(uid); } catch { /* member may have left the server */ }
+    }
+    if (member) members.set(uid, member);
   }
 
   const image = await renderLineup({
@@ -113,7 +117,7 @@ async function buildLineup(guild, id) {
       const m = uid ? members.get(uid) : null;
       return {
         ...s,
-        name: m ? m.displayName : uid ? 'Unknown' : null,
+        name: m ? (m.displayName || m.user.username) : uid ? 'Member unavailable' : null,
         avatarUrl: m ? m.displayAvatarURL({ extension: 'png', size: 256, forceStatic: true }) : null,
         status: uid ? statusOf(uid) : null,
       };
@@ -340,7 +344,7 @@ function anyMemberRow(id, slot) {
 async function handle(i, parts) {
   const [action, id, extra] = parts;
   const l = db.prepare('SELECT * FROM lineups WHERE id=?').get(id);
-  if (!l || l.guild_id !== i.guildId) return i.reply({ content: 'This lineup does not belong to this server or no longer exists.', flags: EPH });
+  if (!l) return i.reply({ content: 'This lineup no longer exists.', flags: EPH });
 
   switch (action) {
     // ----- players -----
@@ -394,7 +398,7 @@ async function handle(i, parts) {
       const slots = slotMap(id);
       const names = await nameMap(i.guild, [...new Set(slots.values())]);
       const codes = [...FORMATIONS[l.formation].map((s) => s.code), ...SUB_SLOTS];
-      const md = l.matchday_id ? db.prepare('SELECT title FROM matchdays WHERE id=? AND guild_id=?').get(l.matchday_id, l.guild_id) : null;
+      const md = l.matchday_id ? db.prepare('SELECT title FROM matchdays WHERE id=?').get(l.matchday_id) : null;
       const availableCount = ticked(l).filter((r) => r.status === 'available').length;
       return i.reply({
         content: md
@@ -441,8 +445,7 @@ async function handle(i, parts) {
     // ----- one-screen lineup list -----
     case 'panel': {
       if (!isManager(i.member)) return managerOnly(i);
-      const mdValid = l.matchday_id && db.prepare('SELECT 1 x FROM matchdays WHERE id=? AND guild_id=?').get(l.matchday_id, l.guild_id);
-      const noOne = !mdValid || !db.prepare("SELECT 1 x FROM availability WHERE matchday_id=? AND status IN ('available','unsure') LIMIT 1").get(l.matchday_id);
+      const noOne = !l.matchday_id || !db.prepare("SELECT 1 x FROM availability WHERE matchday_id=? AND status IN ('available','unsure') LIMIT 1").get(l.matchday_id);
       if (noOne && !slotMap(id).size) {
         return i.reply({ content: 'Nobody has ticked Available yet (or no availability post is linked). Post `/matchday` in this channel first, or use the position picker in Manager options.', flags: EPH });
       }
