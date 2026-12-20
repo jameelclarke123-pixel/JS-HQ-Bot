@@ -2,7 +2,7 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const db = require('../db');
 const { THEMES } = require('../config');
-const { bannerParts, bannerEmbed } = require('../banner');
+const { bannerParts } = require('../banner');
 const {
   getSetting, clubName, footer, positionSelect, pingParts, EPH,
 } = require('../utils');
@@ -71,14 +71,12 @@ async function buildMatchday(guild, id, { fresh = false } = {}) {
     new ButtonBuilder().setCustomId(`avail:set:${id}:unsure`).setLabel('Unsure').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(`avail:pos:${id}`).setLabel('My positions').setEmoji('🎽').setStyle(ButtonStyle.Primary),
   );
-  if (fresh) {
-    const { file, embed: banner } = bannerParts('availability', {
-      title: md.title, subtitle: `Be on for ${md.kickoff}`, club: clubName(guild.id),
-    });
-    return { embeds: [banner, embed], files: [file], components: [row] };
-  }
-  // edits keep the banner image that is already attached to the message
-  return { embeds: [bannerEmbed('availability'), embed], components: [row] };
+  // Always attach the banner (it is cached, so this is cheap). Edits replace the old
+  // attachment with this one, so the banner can never disappear after a button press.
+  const { file, embed: banner } = bannerParts('availability', {
+    title: md.title, subtitle: `Be on for ${md.kickoff}`, club: clubName(guild.id),
+  });
+  return { embeds: [banner, embed], files: [file], components: [row], ...(fresh ? {} : { attachments: [] }) };
 }
 
 function saveAvailability(id, userId, status, guildId) {
@@ -94,10 +92,7 @@ async function refreshMatchday(client, id) {
   if (!md || !md.message_id) return;
   const channel = await client.channels.fetch(md.channel_id);
   const msg = await channel.messages.fetch(md.message_id);
-  const payload = await buildMatchday(channel.guild, id);
-  // Preserve the existing banner attachment when editing the post.
-  payload.attachments = [...msg.attachments.values()].map((a) => ({ id: a.id, filename: a.name }));
-  await msg.edit(payload);
+  await msg.edit(await buildMatchday(channel.guild, id));
 }
 
 // Slash command: /matchday

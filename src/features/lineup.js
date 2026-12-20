@@ -204,8 +204,15 @@ function managerOnly(i) {
   return i.reply({ content: 'Only managers can use this.', flags: EPH });
 }
 
-function nameMap(guild, ids) {
-  return guild.members.fetch({ user: ids }).catch(() => new Map());
+async function nameMap(guild, ids) {
+  // Fetch each member by ID; a bulk fetch can fail or time out and leave every name blank.
+  const out = new Map();
+  for (const uid of ids) {
+    let m = guild.members.cache.get(uid) || null;
+    if (!m) { try { m = await guild.members.fetch(uid); } catch { /* left the server */ } }
+    if (m) out.set(uid, m);
+  }
+  return out;
 }
 
 // Assign one player to a slot, refresh the post and ping them

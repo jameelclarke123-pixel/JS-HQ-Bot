@@ -6,7 +6,7 @@ const db = require('../db');
 const { isManager, EPH, getSetting } = require('../utils');
 
 const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
-const DEFENSIVE = new Set(['GK', 'CB', 'LCB', 'RCB', 'CCB', 'LB', 'RB']);
+const DEFENSIVE = new Set(['GK', 'DEF', 'CB', 'LCB', 'RCB', 'CCB', 'LB', 'RB']);
 
 function latestLineup(guildId) {
   return db.prepare('SELECT * FROM lineups WHERE guild_id=? ORDER BY id DESC LIMIT 1').get(guildId);
@@ -24,7 +24,10 @@ function roundForGuild(guildId) {
   return lineup ? { lineup, round: ensureRound(lineup) } : null;
 }
 async function namesFor(guild, ids) {
-  try { await guild.members.fetch({ user: ids }); } catch { /* show fallback labels if the member cache is unavailable */ }
+  for (const id of ids) {
+    if (guild.members.cache.has(id)) continue;
+    try { await guild.members.fetch(id); } catch { /* member left or unavailable */ }
+  }
   const map = new Map();
   for (const id of ids) {
     const member = guild.members.cache.get(id);
@@ -142,6 +145,49 @@ function reset(i) {
   return i.reply({ content: 'Fantasy competition reset. All fantasy picks, rounds and fantasy scores for this server have been cleared. EA match history is unchanged.', flags: EPH });
 }
 
+// Read-only preview of Fantasy points from the five most recent saved friendlies.
+// It deliberately does not require a locked round, picks, or write to Fantasy tables.
+function preview(i) {
+  const matches = db.prepare(`SELECT match_id, ts, opponent, goals_for, goals_against
+    FROM ea_matches WHERE guild_id=? AND match_type='friendlyMatch'
+    ORDER BY ts DESC LIMIT 5`).all(i.guildId);
+  if (!matches.length) {
+    return i.reply({ content: 'No saved friendly results found yet. Run `/ea sync` first.', flags: EPH });
+  }
+  const totals = new Map();
+  const perMatch = [];
+  for (const match of matches) {
+    const players = db.prepare(`SELECT name, pos, rating, goals, assists, mom, saves, tackles, interceptions
+      FROM ea_match_players WHERE guild_id=? AND match_id=? ORDER BY rating DESC`).all(i.guildId, match.match_id);
+    const scoredRows = [];
+    for (const p of players) {
+      const scored = scorePlayer(p, num(match.goals_against), p.pos);
+      if (!totals.has(p.name)) totals.set(p.name, { points: 0, games: 0, goals: 0, assists: 0 });
+      const total = totals.get(p.name);
+      total.points += scored.points;
+      total.games += 1;
+      total.goals += num(p.goals);
+      total.assists += num(p.assists);
+      if (scored.points > 0) scoredRows.push({ name: p.name, points: scored.points });
+    }
+    perMatch.push({ ...match, scoredRows });
+  }
+  const ranking = [...totals.entries()].sort((a, b) => b[1].points - a[1].points || a[0].localeCompare(b[0]));
+  const lines = ranking.slice(0, 25).map(([name, t], n) =>
+    `${n + 1}. **${name.replace(/([_*`~|])/g, '\\$1')}** — **${t.points} pts** · ${t.goals}G ${t.assists}A · ${t.games} matches`);
+  const matchLines = perMatch.map((m) => {
+    const top = m.scoredRows.sort((a, b) => b.points - a.points).slice(0, 3)
+      .map((r) => `${r.name}: ${r.points}`).join(', ');
+    return `• **${m.goals_for}–${m.goals_against} vs ${m.opponent}** · <t:${m.ts}:d>${top ? ` · ${top}` : ' · no positive scores'}`;
+  });
+  const embed = new EmbedBuilder().setColor(0x5865f2)
+    .setTitle('🔎 Fantasy Points Preview')
+    .setDescription(`**Read-only estimate** · latest ${matches.length} saved friendlies\n\n${lines.join('\n') || 'No player stats found.'}`)
+    .addFields({ name: 'Matches included', value: matchLines.join('\n').slice(0, 1024) })
+    .setFooter({ text: 'Preview only — does not save points or change Fantasy picks.' });
+  return i.reply({ embeds: [embed], flags: EPH });
+}
+
 function scorePlayer(p, goalsAgainst, slot) {
   const parts = [];
   const add = (label, pts) => { if (pts) parts.push({ label, pts }); };
@@ -191,4 +237,4 @@ function processFriendly(guildId, match) {
   return true;
 }
 
-module.exports = { pick, handle, lock, team, leaderboard, results, history, reset, processFriendly };
+module.exports = { pick, handle, lock, team, leaderboard, results, history, reset, preview, processFriendly };
