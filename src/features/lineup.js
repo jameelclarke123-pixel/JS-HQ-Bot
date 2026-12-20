@@ -108,7 +108,7 @@ async function buildLineup(guild, id) {
   }
 
   const image = await renderLineup({
-    teamName: teamName(guild.id),
+    teamName: teamName(guild),
     clubName: clubName(guild.id),
     formation: l.formation,
     subtitle: `${l.title}  ·  ${l.kickoff}`,
@@ -156,7 +156,7 @@ async function buildLineup(guild, id) {
 
   const embed = new EmbedBuilder()
     .setColor(THEMES.lineup.embed)
-    .setTitle(`⚽ ${teamName(guild.id)} · Starting XI`)
+    .setTitle(`⚽ ${teamName(guild)} · Starting XI`)
     .setDescription(description.slice(0, 4000))
     .setImage('attachment://lineup.jpg')
     .setFooter({ text: `LINEUP #${id} · v${VERSION} / Tell the team if you can play · One save per match` });
