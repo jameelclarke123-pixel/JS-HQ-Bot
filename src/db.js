@@ -60,6 +60,37 @@ CREATE TABLE IF NOT EXISTS ea_match_players (
 CREATE TABLE IF NOT EXISTS ea_links (
   guild_id TEXT, user_id TEXT, ea_name TEXT, PRIMARY KEY (guild_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS fantasy_rounds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id TEXT NOT NULL,
+  lineup_id INTEGER NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  locked INTEGER NOT NULL DEFAULT 0,
+  locked_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS fantasy_picks (
+  round_id INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  player_id TEXT NOT NULL,
+  slot TEXT,
+  PRIMARY KEY (round_id, user_id, player_id)
+);
+CREATE INDEX IF NOT EXISTS idx_fantasy_picks_user ON fantasy_picks(round_id, user_id);
+CREATE TABLE IF NOT EXISTS fantasy_player_scores (
+  round_id INTEGER NOT NULL,
+  match_id TEXT NOT NULL,
+  player_id TEXT NOT NULL,
+  player_name TEXT NOT NULL,
+  points REAL NOT NULL DEFAULT 0,
+  breakdown TEXT,
+  PRIMARY KEY (round_id, match_id, player_id)
+);
+CREATE TABLE IF NOT EXISTS fantasy_processed_matches (
+  round_id INTEGER NOT NULL,
+  match_id TEXT NOT NULL,
+  processed_at INTEGER NOT NULL,
+  PRIMARY KEY (round_id, match_id)
+);
 `);
 
 // Upgrade existing databases without losing saved match history.
