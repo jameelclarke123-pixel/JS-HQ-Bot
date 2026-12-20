@@ -22,8 +22,9 @@ function clubName(guildId) {
 }
 
 // The name shown on the lineup graphic (e.g. "CATALONIA LINEUP")
-function teamName(guildId) {
-  return getSetting(guildId, 'team_name') || 'Catalonia';
+// Falls back to the server's own name when /setup team_name has not been used.
+function teamName(guild) {
+  return getSetting(guild.id, 'team_name') || guild.name || 'Catalonia';
 }
 
 function footer(guildId, section) {
