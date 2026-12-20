@@ -1,5 +1,18 @@
 // Small drawing helpers shared by the lineup image and the colourful banners.
-const FONT = "'Segoe UI', Arial, 'DejaVu Sans', sans-serif";
+const path = require('path');
+const { GlobalFonts } = require('@napi-rs/canvas');
+
+// Servers such as Railway have no system fonts, so text would be invisible.
+// Bundle a font and register it under the name "JS Sans".
+const FONT_DIR = path.join(__dirname, 'assets', 'fonts');
+const FONT_FILES = [
+  ['DejaVuSans.ttf', 'JS Sans'], ['DejaVuSans-Bold.ttf', 'JS Sans'],
+  ['DejaVuSans-Oblique.ttf', 'JS Sans'], ['DejaVuSans-BoldOblique.ttf', 'JS Sans'],
+];
+for (const [file, family] of FONT_FILES) {
+  try { GlobalFonts.registerFromPath(path.join(FONT_DIR, file), family); } catch (e) { console.error('Font load failed:', file, e.message); }
+}
+const FONT = "'JS Sans', 'Segoe UI', Arial, 'DejaVu Sans', sans-serif";
 
 function rr(ctx, x, y, w, h, r) {
   ctx.beginPath();
