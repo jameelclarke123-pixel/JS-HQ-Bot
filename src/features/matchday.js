@@ -22,10 +22,20 @@ async function buildMatchday(guild, id, { fresh = false } = {}) {
     if (!p || !p.main_pos) return '';
     return [p.main_pos, ...(p.backup_pos ? p.backup_pos.split(',') : [])].filter((v, i, a) => a.indexOf(v) === i).join('/');
   };
+  // Show real names instead of <@id> mentions: the Discord app only turns a mention into a
+  // name if it has already loaded that user, so offline members showed as raw numbers.
+  const labels = new Map();
+  for (const r of rows) {
+    if (labels.has(r.user_id)) continue;
+    let m = guild.members.cache.get(r.user_id) || null;
+    if (!m) { try { m = await guild.members.fetch(r.user_id); } catch { /* left the server */ } }
+    labels.set(r.user_id, m ? `**${m.displayName.replace(/([\\*_`~|>])/g, '\\$1')}**` : '*Former member*');
+  }
   const list = (s) => {
     const lines = rows.filter((r) => r.status === s).map((r) => {
       const pos = posOf(r.user_id);
-      return pos ? `<@${r.user_id}> · \`${pos}\`` : `<@${r.user_id}>`;
+      const who = labels.get(r.user_id);
+      return pos ? `${who} · \`${pos}\`` : who;
     });
     if (!lines.length) return '—';
     let out = '';
