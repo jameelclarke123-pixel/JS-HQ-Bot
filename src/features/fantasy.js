@@ -95,11 +95,18 @@ async function team(i) {
   const current = roundForGuild(i.guildId);
   if (!current) return i.reply({ content: 'No Starting XI is available for fantasy yet.', flags: EPH });
   const rows = db.prepare('SELECT player_id,slot FROM fantasy_picks WHERE round_id=? AND user_id=? ORDER BY slot').all(current.round.id, i.user.id);
+  const ptsOf = db.prepare('SELECT COALESCE(SUM(points),0) AS pts, COUNT(*) AS games FROM fantasy_player_scores WHERE round_id=? AND player_id=?');
+  let total = 0;
   const labels = await Promise.all(rows.map(async (r) => {
     const m = await i.guild.members.fetch(r.player_id).catch(() => null);
-    return `**${r.slot}** – ${m ? m.displayName : 'Unknown player'}`;
+    const { pts, games } = ptsOf.get(current.round.id, r.player_id);
+    total += pts;
+    const linked = db.prepare('SELECT 1 FROM ea_links WHERE guild_id=? AND user_id=?').get(i.guildId, r.player_id);
+    const note = !linked ? ' · ⚠️ no EA name linked (/link)' : games ? ` · ${games} match${games === 1 ? '' : 'es'}` : ' · no match scored yet';
+    return `**${r.slot}** – ${m ? m.displayName : 'Unknown player'} — **${pts} pts**${note}`;
   }));
-  return i.reply({ content: `**Your fantasy team · ${current.lineup.title}**\n${labels.length ? labels.join('\n') : 'You have not selected your four players yet.'}\n\nStatus: ${current.round.locked ? '🔒 Locked' : '🟢 Picks open'}`, flags: EPH });
+  const body = labels.length ? `${labels.join('\n')}\n\n**Total: ${total} pts**` : 'You have not selected your four players yet.';
+  return i.reply({ content: `**Your fantasy team · ${current.lineup.title}**\n${body}\n\nStatus: ${current.round.locked ? '🔒 Locked' : '🟢 Picks open'}`, flags: EPH });
 }
 
 function memberTotals(guildId) {
