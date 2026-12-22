@@ -106,20 +106,32 @@ async function refreshMatchday(client, id) {
 }
 
 // Slash command: /matchday
-async function create(i) {
-  await i.deferReply({ flags: EPH });
+// Posts one availability message. Used by /matchday and by scheduled posts.
+async function postMatchday(channel, { title, kickoff, ping, createdBy }) {
+  const guild = channel.guild;
   const info = db.prepare(
     'INSERT INTO matchdays (guild_id,channel_id,title,kickoff,created_by,created_at) VALUES (?,?,?,?,?,?)',
-  ).run(i.guildId, i.channelId, i.options.getString('title'), i.options.getString('time'), i.user.id, Date.now());
+  ).run(guild.id, channel.id, title, kickoff, createdBy, Date.now());
   const id = Number(info.lastInsertRowid);
-  const ping = pingParts(i.options.getString('ping'));
-  const payload = await buildMatchday(i.guild, id, { fresh: true });
-  const msg = await i.channel.send({
+  const pp = pingParts(ping);
+  const payload = await buildMatchday(guild, id, { fresh: true });
+  const msg = await channel.send({
     ...payload,
-    content: ping.text ? `${ping.text} 📅 **${i.options.getString('title')}** · be on for **${i.options.getString('time')}**. Tell us if you can play below!` : undefined,
-    allowedMentions: ping.allowedMentions,
+    content: pp.text ? `${pp.text} 📅 **${title}** · be on for **${kickoff}**. Tell us if you can play below!` : undefined,
+    allowedMentions: pp.allowedMentions,
   });
   db.prepare('UPDATE matchdays SET message_id=? WHERE id=?').run(msg.id, id);
+  return msg;
+}
+
+async function create(i) {
+  await i.deferReply({ flags: EPH });
+  await postMatchday(i.channel, {
+    title: i.options.getString('title'),
+    kickoff: i.options.getString('time'),
+    ping: i.options.getString('ping'),
+    createdBy: i.user.id,
+  });
   await i.editReply('Availability post created ✅');
 }
 
@@ -152,4 +164,4 @@ async function handle(i, [action, id, status]) {
   return undefined;
 }
 
-module.exports = { buildMatchday, refreshMatchday, saveAvailability, create, handle };
+module.exports = { buildMatchday, refreshMatchday, saveAvailability, postMatchday, create, handle };
