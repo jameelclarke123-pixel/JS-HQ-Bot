@@ -12,7 +12,7 @@ module.exports = {
       .addStringOption((o) => o.setName('post_at').setDescription('When the bot posts it, e.g. 12:00 or 3pm').setRequired(true))
       .addStringOption((o) => o.setName('title').setDescription('Use {date} for the day, e.g. UFL Tournament {date}').setRequired(true))
       .addStringOption((o) => o.setName('time').setDescription('Kickoff shown on the post, e.g. 9pm EST').setRequired(true))
-      .addStringOption((o) => o.setName('timezone').setDescription('Time zone for post_at (default America/New_York), e.g. America/Jamaica'))
+      .addStringOption((o) => o.setName('timezone').setDescription('Time zone for post_at (default America/New_York), e.g. EST OR CST'))
       .addStringOption((o) => o.setName('ping').setDescription('Who to tag (default: @everyone)').addChoices(
         { name: '@everyone (default)', value: 'everyone' },
         { name: '@here (online members)', value: 'here' },
