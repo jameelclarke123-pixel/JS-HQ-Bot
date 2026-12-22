@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS matchdays (
   id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT, channel_id TEXT, message_id TEXT,
   title TEXT, kickoff TEXT, created_by TEXT, created_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS schedules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT, channel_id TEXT,
+  days TEXT, post_time TEXT, tz TEXT, title TEXT, kickoff TEXT, ping TEXT,
+  created_by TEXT, last_run TEXT
+);
 CREATE TABLE IF NOT EXISTS availability (
   matchday_id INTEGER, user_id TEXT, status TEXT, PRIMARY KEY (matchday_id, user_id)
 );
