@@ -11,6 +11,7 @@ const potn = require('./src/features/potn');
 const trials = require('./src/features/trials');
 const ea = require('./src/features/ea');
 const fantasy = require('./src/features/fantasy');
+const schedule = require('./src/features/schedule');
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
 
@@ -27,6 +28,9 @@ client.once(Events.ClientReady, (c) => {
   console.log(`Logged in as ${c.user.tag}`);
   potn.closeDue(client).catch(console.error);
   setInterval(() => potn.closeDue(client).catch(console.error), 60 * 1000); // close finished polls
+  // scheduled availability posts (checked every minute)
+  schedule.runDue(client).catch(console.error);
+  setInterval(() => schedule.runDue(client).catch(console.error), 60 * 1000);
   // check EA for new matches (about every 5 minutes, only if a club is linked with /ea setclub)
   setTimeout(() => ea.pollAll(client).catch(console.error), 20 * 1000);
   setInterval(() => ea.pollAll(client).catch(console.error), 5 * 60 * 1000);
