@@ -45,7 +45,8 @@ module.exports = {
     const at = sch.parseTime(i.options.getString('post_at'));
     if (!at) return i.reply({ content: 'I couldn\'t read that post time. Try `12:00` or `3pm`.', flags: EPH });
     const tz = i.options.getString('timezone') || 'America/New_York';
-    if (!sch.validTimezone(tz)) return i.reply({ content: 'Unknown time zone. Use a name like `America/New_York` or `America/Jamaica`.', flags: EPH });
+    if (!sch.validTimezone(tz)) return i.reply({ content: 'Unknown time zone. Use a name like `EST OR CST 
+      `.', flags: EPH });
     const channel = i.options.getChannel('channel') || i.channel;
     const me = i.guild.members.me;
     const need = ['ViewChannel', 'SendMessages', 'EmbedLinks', 'AttachFiles'];
