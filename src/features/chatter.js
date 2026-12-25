@@ -4,6 +4,9 @@ const db = require('../db');
 const { getSetting, setSetting } = require('../utils');
 const { nowIn } = require('./schedule');
 
+// Created here as well as in db.js, so the feature works even if an older db.js is deployed.
+db.exec('CREATE TABLE IF NOT EXISTS chatter_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT, text TEXT, created_by TEXT)');
+
 const ACTIVE_FROM = 10; // local hours the bot is allowed to talk
 const ACTIVE_TO = 22;
 const MIN_GAP_MS = 90 * 60 * 1000;

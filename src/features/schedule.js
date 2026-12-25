@@ -2,6 +2,13 @@
 const db = require('../db');
 const { postMatchday } = require('./matchday');
 
+// Created here as well as in db.js, so scheduling works even if an older db.js is deployed.
+db.exec(`CREATE TABLE IF NOT EXISTS schedules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT, channel_id TEXT,
+  days TEXT, post_time TEXT, tz TEXT, title TEXT, kickoff TEXT, ping TEXT,
+  created_by TEXT, last_run TEXT
+)`);
+
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 // "tue,thu" / "Tuesday Thursday" / "weekdays" / "daily" -> [2,4]
