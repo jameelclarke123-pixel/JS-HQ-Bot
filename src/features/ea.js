@@ -194,6 +194,8 @@ async function postResult(client, guildId, matchId) {
 }
 
 // ---------- syncing with EA ----------
+const STALE_AFTER_SECONDS = 3 * 60 * 60; // matches older than 3 hours are never posted as "new"
+
 async function syncGuild(client, guildId, { silent = false } = {}) {
   const clubId = getSetting(guildId, 'ea_club_id');
   if (!clubId) return { added: 0, errors: ['No EA club linked. Use /ea setclub first.'] };
@@ -220,7 +222,10 @@ async function syncGuild(client, guildId, { silent = false } = {}) {
   status.set(guildId, { at: Date.now(), ok: !errors.length, error: errors.join('; '), added: added.length });
   if (!silent && added.length) {
     added.sort((a, b) => a.ts - b.ts);
-    const toPost = added.slice(-5); // never flood the channel
+    // Only post recent matches. If the database was ever reset or restored from an old copy
+    // (e.g. a redeploy), old matches look "new" again; they are saved but never re-posted.
+    const nowSec = Math.floor(Date.now() / 1000);
+    const toPost = added.filter((pm) => nowSec - pm.ts <= STALE_AFTER_SECONDS).slice(-5); // never flood the channel
     for (const pm of added) if (!toPost.includes(pm)) db.prepare('UPDATE ea_matches SET posted=1 WHERE guild_id=? AND match_id=?').run(guildId, pm.matchId);
     for (const pm of toPost) await postResult(client, guildId, pm.matchId).catch(console.error);
   }
