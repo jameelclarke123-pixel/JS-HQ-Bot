@@ -94,17 +94,24 @@ const lastKind = new Map(); // guild -> kind used last time, so it varies
 
 function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
-function buildMessage(guildId) {
-  const kinds = ['banter', 'poll', 'trivia', 'stats'].filter((k) => k !== lastKind.get(guildId));
-  const weights = { banter: 3, poll: 3, trivia: 2, stats: 3 };
-  const bag = kinds.flatMap((k) => Array(weights[k]).fill(k));
-  let kind = pick(bag);
+function buildMessage(guildId, wanted = null) {
+  const custom = db.prepare('SELECT text FROM chatter_messages WHERE guild_id=?').all(guildId).map((r) => r.text);
+  const all = ['banter', 'poll', 'trivia', 'stats', ...(custom.length ? ['custom'] : [])];
+  const weights = { banter: 3, poll: 3, trivia: 2, stats: 3, custom: 4 };
+  let kind = wanted;
+  if (!kind) {
+    const bag = all.filter((k) => k !== lastKind.get(guildId)).flatMap((k) => Array(weights[k]).fill(k));
+    kind = pick(bag);
+  }
+  if (kind === 'custom' && !custom.length) kind = 'banter';
   if (kind === 'stats') {
     const lines = STATS.map((f) => { try { return f(guildId); } catch { return null; } }).filter(Boolean);
     if (lines.length) { lastKind.set(guildId, kind); return { content: pick(lines) }; }
+    if (wanted) return { content: 'No match stats saved yet, so there is nothing to show.' };
     kind = 'banter';
   }
   lastKind.set(guildId, kind);
+  if (kind === 'custom') return { content: pick(custom) };
   if (kind === 'poll') {
     const [q, a, b] = pick(POLLS);
     return { content: `🗳️ **${q}**\n${a}\n${b}\nReact below!`, reactions: ['🅰️', '🅱️'] };
@@ -116,7 +123,7 @@ function buildMessage(guildId) {
   return { content: pick(BANTER) };
 }
 
-async function postOne(client, guildId, { force = false } = {}) {
+async function postOne(client, guildId, { force = false, kind = null, text = null } = {}) {
   const channelId = getSetting(guildId, 'chatter_channel');
   if (!channelId) return false;
   const channel = await client.channels.fetch(channelId).catch(() => null);
@@ -126,7 +133,7 @@ async function postOne(client, guildId, { force = false } = {}) {
     const last = await channel.messages.fetch({ limit: 1 }).then((c) => c.first()).catch(() => null);
     if (last && last.author.id === client.user.id) return false;
   }
-  const m = buildMessage(guildId);
+  const m = text ? { content: text } : buildMessage(guildId, kind);
   const msg = await channel.send({ content: m.content, allowedMentions: { parse: [] } });
   for (const r of m.reactions || []) await msg.react(r).catch(() => {});
   return true;
