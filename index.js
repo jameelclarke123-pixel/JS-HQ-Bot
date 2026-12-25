@@ -12,6 +12,7 @@ const trials = require('./src/features/trials');
 const ea = require('./src/features/ea');
 const fantasy = require('./src/features/fantasy');
 const schedule = require('./src/features/schedule');
+const chatter = require('./src/features/chatter');
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
 
@@ -31,6 +32,8 @@ client.once(Events.ClientReady, (c) => {
   // scheduled availability posts (checked every minute)
   schedule.runDue(client).catch(console.error);
   setInterval(() => schedule.runDue(client).catch(console.error), 60 * 1000);
+  // random chat messages (off unless a manager runs /chatter on)
+  setInterval(() => chatter.tick(client).catch(console.error), 10 * 60 * 1000);
   // check EA for new matches (about every 5 minutes, only if a club is linked with /ea setclub)
   setTimeout(() => ea.pollAll(client).catch(console.error), 20 * 1000);
   setInterval(() => ea.pollAll(client).catch(console.error), 5 * 60 * 1000);
