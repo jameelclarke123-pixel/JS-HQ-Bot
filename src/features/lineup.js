@@ -424,6 +424,10 @@ async function handle(i, parts) {
             new ButtonBuilder().setCustomId(`lineup:auto:${id}`).setLabel('Auto-fill from ticked players').setEmoji('✨').setStyle(ButtonStyle.Secondary).setDisabled(!md),
             new ButtonBuilder().setCustomId(`lineup:potn:${id}`).setLabel('Player of the Night poll (24h)').setEmoji('🏆').setStyle(ButtonStyle.Success),
           ),
+          new ActionRowBuilder().addComponents(
+            new StringSelectMenuBuilder().setCustomId(`lineup:mform:${id}`).setPlaceholder(`Change formation (now ${l.formation})`)
+              .addOptions(Object.keys(FORMATIONS).map((f) => ({ label: f, value: f, description: f === l.formation ? 'Current formation' : 'Keeps your players where possible' }))),
+          ),
         ],
         flags: EPH,
       });
@@ -510,6 +514,43 @@ async function handle(i, parts) {
         }).catch(console.error);
       }
       return i.editReply({ content: `Lineup updated ✅ ${changed.length ? `${changed.length} player${changed.length === 1 ? '' : 's'} notified.` : 'No new players to notify.'}`, components: [] });
+    }
+
+    case 'mform': { // lineup:mform:<id>  (change the formation after the post is up)
+      if (!isManager(i.member)) return managerOnly(i);
+      const next = i.values[0];
+      if (!FORMATIONS[next] || next === l.formation) return i.update({ content: `Formation is already **${l.formation}**.`, components: [] });
+      const newCodes = FORMATIONS[next].map((s) => s.code);
+      const before = slotsByUser(id);
+      const old = [...slotMap(id)];
+      const taken = new Set();
+      const homeless = [];
+      db.prepare('DELETE FROM lineup_slots WHERE lineup_id=?').run(id);
+      const put = db.prepare('INSERT INTO lineup_slots (lineup_id,slot,user_id) VALUES (?,?,?)');
+      // players whose position exists in the new formation (and all reserves) stay exactly where they are
+      for (const [slot, uid] of old) {
+        if (slot.startsWith('SUB') || newCodes.includes(slot)) { put.run(id, slot, uid); taken.add(slot); } else homeless.push(uid);
+      }
+      // the rest go to their best-fitting empty position; if none fits they become a reserve
+      const dropped = [];
+      for (const uid of homeless) {
+        const open = newCodes.filter((c) => !taken.has(c)).map((c) => ({ c, fit: fitScore(l.guild_id, uid, c) })).sort((a, b) => b.fit - a.fit);
+        let slot = open.length && open[0].fit > 0 ? open[0].c : SUB_SLOTS.find((c) => !taken.has(c)) || (open[0] && open[0].c);
+        if (!slot) { dropped.push(uid); db.prepare('DELETE FROM attendance WHERE lineup_id=? AND user_id=?').run(id, uid); continue; }
+        put.run(id, slot, uid); taken.add(slot);
+      }
+      db.prepare('UPDATE lineups SET formation=? WHERE id=?').run(next, id);
+      const now = slotsByUser(id);
+      const changed = [...now].filter(([uid, slot]) => before.get(uid) !== slot);
+      await i.update({ content: `Formation changed to **${next}** ✅${dropped.length ? ` (${dropped.length} player(s) had no free spot, so assign them again.)` : ''}`, components: [] });
+      await refreshLineup(i.client, id).catch(console.error);
+      const jump = `https://discord.com/channels/${l.guild_id}/${l.channel_id}/${l.message_id}`;
+      await i.channel.send({
+        content: `**${l.title}** — formation changed to **${next}**${changed.length ? `:\n${changed.map(([u, sl]) => `<@${u}> ${sl.startsWith('SUB') ? 'is now a reserve' : `now at **${sl}**`}`).join('\n')}` : '.'}\nCheck the lineup post and confirm your attendance if it has changed.`,
+        components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setLabel('Open post').setStyle(ButtonStyle.Link).setURL(jump))],
+        allowedMentions: { users: changed.map(([u]) => u) },
+      }).catch(console.error);
+      return;
     }
 
     case 'mslot': {
