@@ -1,7 +1,28 @@
 // SQLite database (a single file, club.db, created automatically).
 // Uses the SQLite built into Node.js, so nothing extra needs to be compiled.
 const { DatabaseSync } = require('node:sqlite');
-const db = new DatabaseSync(process.env.DB_PATH || 'club.db');
+const fs = require('fs');
+const path = require('path');
+
+const DB_FILE = process.env.DB_PATH || 'club.db';
+
+// First run on a new persistent volume (DB_PATH): copy the existing club.db from the
+// project into it once, so no data is lost. After that the volume copy is the real one.
+if (process.env.DB_PATH) {
+  try {
+    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+    if (!fs.existsSync(DB_FILE) && fs.existsSync('club.db') && path.resolve('club.db') !== path.resolve(DB_FILE)) {
+      for (const ext of ['', '-wal', '-shm']) {
+        if (fs.existsSync(`club.db${ext}`)) fs.copyFileSync(`club.db${ext}`, `${DB_FILE}${ext}`);
+      }
+      console.log(`Copied existing club.db to ${DB_FILE}`);
+    }
+  } catch (err) {
+    console.error('Could not copy the existing database:', err.message);
+  }
+}
+
+const db = new DatabaseSync(DB_FILE);
 db.exec('PRAGMA journal_mode = WAL;');
 
 db.exec(`
@@ -18,6 +39,9 @@ CREATE TABLE IF NOT EXISTS seasons (
 CREATE TABLE IF NOT EXISTS matchdays (
   id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT, channel_id TEXT, message_id TEXT,
   title TEXT, kickoff TEXT, created_by TEXT, created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS chatter_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT, text TEXT, created_by TEXT
 );
 CREATE TABLE IF NOT EXISTS schedules (
   id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT, channel_id TEXT,
